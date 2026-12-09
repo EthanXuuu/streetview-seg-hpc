@@ -28,18 +28,15 @@
 # Python) or use a Linux container/VM. The tests and the stub benchmark run
 # natively on macOS arm64 because they never import MXNet.
 #
-# Linux system packages: libmxnet.so in the manylinux2014_x86_64 wheel declares
-# DT_NEEDED entries for libgfortran.so.3, libgomp.so.1 and libopenblas.so.0.
-# MXNet's own PyPI page names only libquadmath0 (sudo apt install libquadmath0),
-# but the libgfortran.so.3 soname is what fails on current systems: Debian and
-# Ubuntu ship libgfortran.so.5 now, so installing this extra natively on a
-# current distribution is unsupported. Use a container whose userland still
-# provides libgfortran.so.3 (for example Ubuntu 18.04 with libgfortran3);
-# README.md, "Segmentation platforms", has a worked example.
+# Linux x86_64: libmxnet.so links against libgfortran.so.3, libgomp.so.1 and
+# libopenblas.so.0. Current Debian/Ubuntu releases ship libgfortran.so.5
+# instead, so native installs on modern distributions fail at import time. Use
+# a container whose userland still provides libgfortran.so.3 (for example
+# ubuntu:18.04 with libgfortran3); see README.md, "Segmentation platforms".
 #
 # Smoke check after installing:
 #   python -c "import mxnet"
-# It prints nothing on success. Typical failures:
+# Typical failures:
 #   ModuleNotFoundError: No module named 'mxnet'        -> extra not installed
 #   ImportError: libgfortran.so.3: cannot open ... .so  -> missing Linux libs above
 #   ImportError: ... incompatible architecture (arm64)  -> native arm64 Python on macOS
