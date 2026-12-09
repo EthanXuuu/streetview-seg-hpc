@@ -28,15 +28,14 @@
 # Python) or use a Linux container/VM. The tests and the stub benchmark run
 # natively on macOS arm64 because they never import MXNet.
 #
-# Linux system packages: the wheel's libmxnet.so declares these shared-library
-# dependencies (DT_NEEDED, inspected from the manylinux2014_x86_64 wheel):
-# libgfortran.so.3, libgomp.so.1 and libopenblas.so.0. A minimal Debian/Ubuntu
-# image needs them at import time. Installing `libgomp1` and a libgfortran
-# provider (which pulls `libquadmath0`) clears the common
-#   ImportError: libgfortran.so.3: cannot open shared object file
-# but note the wheel asks for libgfortran.so.3 while current Ubuntu ships
-# libgfortran.so.5 (package libgfortran5); the exact package/soname that
-# satisfies it was not verified here.
+# Linux system packages: libmxnet.so in the manylinux2014_x86_64 wheel declares
+# DT_NEEDED entries for libgfortran.so.3, libgomp.so.1 and libopenblas.so.0.
+# MXNet's own PyPI page names only libquadmath0 (sudo apt install libquadmath0),
+# but the libgfortran.so.3 soname is what fails on current systems: Debian and
+# Ubuntu ship libgfortran.so.5 now, so installing this extra natively on a
+# current distribution is unsupported. Use a container whose userland still
+# provides libgfortran.so.3 (for example Ubuntu 18.04 with libgfortran3);
+# README.md, "Segmentation platforms", has a worked example.
 #
 # Smoke check after installing:
 #   python -c "import mxnet"

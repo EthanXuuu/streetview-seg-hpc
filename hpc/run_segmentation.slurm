@@ -7,14 +7,16 @@
 #
 # GPU job: the header below requests a GPU partition and one GPU.
 #   sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv gpu
-#   header: #SBATCH --partition=<gpu-partition>   plus   #SBATCH --gres=gpu:1
+#   header: #SBATCH --partition=dgx2   plus   #SBATCH --gres=gpu:1
 #
 # CPU job: override the GPU request on the command line with a CPU partition and
-# --gres=none; the body then runs the CLI with --device cpu.
-#   sbatch --partition=<cpu-partition> --gres=none \
+# --gres=none; the body then runs the CLI with --device cpu. Pass the partition
+# through a variable: a literal <cpu-partition> in a sbatch line would be parsed
+# as shell input redirection.
+#   PART=cpu; sbatch --partition="$PART" --gres=none \
 #       hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv cpu
-#   header: #SBATCH --partition=<cpu-partition>   and no --gres line;
-#           keep --cpus-per-task=4, or raise it to match the decode workers.
+#   header: --partition is overridden and --gres is dropped; --cpus-per-task=4
+#           is a starting value.
 #
 # Array job over pre-split shards (see docs/hpc.md), one element per shard:
 #   sbatch --array=0-3 hpc/run_segmentation.slurm manifest.csv seg.csv gpu

@@ -94,12 +94,33 @@ x86_64 wheel under Rosetta 2 (with an x86_64 Python) or use a Linux
 container/VM; the tests and the stub benchmark still run natively on macOS
 arm64 because they do not import MXNet.
 
-On Debian/Ubuntu the Linux wheel needs system libraries at import time: its
-`libmxnet.so` has DT_NEEDED entries for `libgfortran.so.3`, `libgomp.so.1` and
-`libopenblas.so.0`. Install `libgomp1` plus a libgfortran provider (which pulls
-`libquadmath0`). Current Ubuntu ships `libgfortran.so.5` (package
-`libgfortran5`) rather than `.so.3`, so the exact package that satisfies the
-soname is not verified here.
+On Debian/Ubuntu the Linux wheel needs system libraries at import time.
+Parsing the dynamic section of `libmxnet.so` in the `manylinux2014_x86_64`
+wheel gives DT_NEEDED entries for `libgfortran.so.3`, `libgomp.so.1` and
+`libopenblas.so.0`. MXNet's own PyPI page names only `libquadmath.so.0` and
+says to run `sudo apt install libquadmath0`, which does not satisfy the
+`libgfortran.so.3` soname. Current Debian and Ubuntu ship `libgfortran.so.5`
+(package `libgfortran5`) instead, so a native install on a current
+distribution is unsupported here.
+
+The reliable path is a container whose userland still carries
+`libgfortran.so.3` (GCC 6 or older). Ubuntu 18.04 publishes `libgfortran3`
+6.5.0, `libopenblas-base` and `libgomp1`; with a Python 3.9 Miniconda
+environment the full recipe is:
+
+```bash
+docker run --rm -it ubuntu:18.04 bash
+apt-get update && apt-get install -y ca-certificates wget bzip2 \
+    libgfortran3 libgomp1 libopenblas-base
+wget -q https://repo.anaconda.com/miniconda/Miniconda3-py39_4.12.0-Linux-x86_64.sh
+bash Miniconda3-py39_4.12.0-Linux-x86_64.sh -b -p /opt/conda
+/opt/conda/bin/python -m pip install mxnet==1.9.1 gluoncv==0.10.0 "numpy<1.24"
+/opt/conda/bin/python -c "import mxnet"
+```
+
+This recipe was assembled from the wheel and archive metadata, not executed
+here. The container has no repository checkout; mount one (for example
+`-v "$PWD":/work`) to run the CLIs inside it.
 
 Segmentation extra on CPU. `requirements-seg.txt` installs `mxnet==1.9.1` and
 pins `numpy<1.24`, because numpy 1.24 removed `np.bool`, which MXNet 1.9.1
@@ -170,8 +191,8 @@ python bench_seg.py --n 20 --size 512 --device gpu --per-image-csv bench_images.
 ## Run on an HPC cluster
 
 Submit the pipeline as a single-node Slurm job from the repository root. The
-header requests a GPU partition (`<gpu-partition>`) and `--gres=gpu:1`, so the
-GPU run just adds the `gpu` device argument:
+header requests the GPU partition `dgx2` (a placeholder) and `--gres=gpu:1`, so
+the GPU run just adds the `gpu` device argument:
 
 ```bash
 sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv gpu
@@ -179,15 +200,16 @@ sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv gpu
 
 For the CPU run, override the GPU request on the command line with a CPU
 partition and `--gres=none`; the trailing `cpu` argument makes the job run the
-CLI with `--device cpu`:
+CLI with `--device cpu`. Pass the partition through a variable, because a
+literal `<cpu-partition>` on an `sbatch` command line would be parsed as shell
+input redirection:
 
 ```bash
-sbatch --partition=<cpu-partition> --gres=none \
+PART=cpu; sbatch --partition="$PART" --gres=none \
     hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv cpu
 ```
 
-Swap the partition placeholders for your cluster's names and adjust
-`--cpus-per-task` if you raise the decode worker count.
+Set `PART` and the header partition to your cluster's names.
 
 To scale, split the manifest into N shards and submit one array element per
 shard, so each element gets its own node or GPU. The template detects
