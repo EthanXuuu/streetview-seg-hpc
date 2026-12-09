@@ -1,15 +1,16 @@
 # streetview-seg-hpc
 
-Street-view semantic segmentation with GPU/CPU execution and throughput
-measurement that runs on a single machine by default, with optional Slurm
-support, so job time and shard counts can be estimated from benchmarks. The
-pipeline runs on a single machine and scales to a Slurm cluster through the
-included job template; it scores images against the 19 Cityscapes classes with
-DeepLabV3 (ResNet-101), then turns the label maps into per-view class fractions
-and derived indicators (the green view index is one of them). This repository
-contains **methods only**: no imagery, no sampled locations and no tabular
-survey data are included or redistributed. The CSV files under `examples/` are
-manifests that point at synthetic images generated locally at runtime.
+Batch street-view semantic segmentation using Cityscapes-pretrained DeepLabV3
+(ResNet-101), runnable on a single machine or sharded across a Slurm cluster
+(GPU/CPU). The pipeline computes per-image pixel fractions across all 19
+Cityscapes classes (`seg_index`), extracts multi-heading green view
+(vegetation) shares per location (`indicators`), and includes `bench_seg.py` to
+measure per-node throughput before sizing Slurm array jobs.
+
+This repository contains **methods only**: no imagery, no sampled locations
+and no tabular survey data are included or redistributed. The CSV files under
+`examples/` are manifests that point at synthetic images generated locally at
+runtime.
 
 ## Method
 
@@ -32,9 +33,8 @@ The green view index is one such indicator: the vegetation share (class 8) of
 the label map. A location is typically observed from several headings (for
 example 0, 90, 180 and 270 degrees); the CLI scores each view column separately
 so downstream analysis can aggregate or model them as needed. For cluster runs,
-`hpc/run_segmentation.slurm` wraps the segmentation CLI in a single node Slurm
-job (GPU by default) and `bench_seg.py` reports throughput so job time and
-shard counts can be estimated from measurements.
+`hpc/run_segmentation.slurm` wraps the segmentation CLI in a single-node Slurm
+job (GPU by default).
 
 ## Repository layout
 
@@ -79,7 +79,7 @@ python -m pytest tests -q
 ### Segmentation platforms
 
 MXNet 1.9.1 ships CPU wheels for Linux x86_64, Linux aarch64 and Intel macOS,
-and GPU wheels for Linux x86_64 only. Read from the PyPI wheel metadata:
+and GPU wheels for Linux x86_64 only:
 
 | OS / arch | CPU (`mxnet==1.9.1`) | GPU (`mxnet-cuXXX==1.9.1`) |
 |---|---|---|
@@ -94,33 +94,26 @@ x86_64 wheel under Rosetta 2 (with an x86_64 Python) or use a Linux
 container/VM; the tests and the stub benchmark still run natively on macOS
 arm64 because they do not import MXNet.
 
-On Debian/Ubuntu the Linux wheel needs system libraries at import time.
-Parsing the dynamic section of `libmxnet.so` in the `manylinux2014_x86_64`
-wheel gives DT_NEEDED entries for `libgfortran.so.3`, `libgomp.so.1` and
-`libopenblas.so.0`. MXNet's own PyPI page names only `libquadmath.so.0` and
-says to run `sudo apt install libquadmath0`, which does not satisfy the
-`libgfortran.so.3` soname. Current Debian and Ubuntu ship `libgfortran.so.5`
-(package `libgfortran5`) instead, so a native install on a current
-distribution is unsupported here.
+On Linux x86_64, `libmxnet.so` in `mxnet==1.9.1` links against
+`libgfortran.so.3`, `libgomp.so.1` and `libopenblas.so.0` (whereas MXNet's PyPI
+page mentions only `libquadmath0`). Current Debian/Ubuntu releases ship
+`libgfortran.so.5` instead, so native installs on modern distributions fail at
+import time.
 
-The reliable path is a container whose userland still carries
-`libgfortran.so.3` (GCC 6 or older). Ubuntu 18.04 publishes `libgfortran3`
-6.5.0, `libopenblas-base` and `libgomp1`; with a Python 3.9 Miniconda
-environment the full recipe is:
+For modern Linux hosts, use a legacy container userland that still provides
+`libgfortran3` (such as `ubuntu:18.04`) with Python 3.9. Reference container
+setup (derived from wheel/package metadata; not executed in this repo):
 
 ```bash
-docker run --rm -it ubuntu:18.04 bash
+docker run --rm -it -v "$PWD":/work -w /work ubuntu:18.04 bash
 apt-get update && apt-get install -y ca-certificates wget bzip2 \
     libgfortran3 libgomp1 libopenblas-base
 wget -q https://repo.anaconda.com/miniconda/Miniconda3-py39_4.12.0-Linux-x86_64.sh
 bash Miniconda3-py39_4.12.0-Linux-x86_64.sh -b -p /opt/conda
-/opt/conda/bin/python -m pip install mxnet==1.9.1 gluoncv==0.10.0 "numpy<1.24"
+/opt/conda/bin/python -m pip install -r requirements.txt \
+    mxnet==1.9.1 gluoncv==0.10.0 "numpy<1.24"
 /opt/conda/bin/python -c "import mxnet"
 ```
-
-This recipe was assembled from the wheel and archive metadata, not executed
-here. The container has no repository checkout; mount one (for example
-`-v "$PWD":/work`) to run the CLIs inside it.
 
 Segmentation extra on CPU. `requirements-seg.txt` installs `mxnet==1.9.1` and
 pins `numpy<1.24`, because numpy 1.24 removed `np.bool`, which MXNet 1.9.1
@@ -144,11 +137,10 @@ Check that MXNet imports before committing to a long job:
 python -c "import mxnet"
 ```
 
-It prints nothing on success. `ModuleNotFoundError: No module named 'mxnet'`
-means the segmentation extra is not installed; `ImportError:
-libgfortran.so.3: cannot open shared object file` means the Linux system
-libraries above are missing; an `incompatible architecture (arm64)` error means
-a native arm64 Python on macOS without the x86_64 wheel.
+If `import mxnet` fails with `libgfortran.so.3: cannot open shared object
+file`, the Linux runtime libraries above are missing; an `incompatible
+architecture (arm64)` error indicates native arm64 Python on macOS instead of
+an x86_64 Rosetta environment.
 
 ## Quick start
 
@@ -191,25 +183,22 @@ python bench_seg.py --n 20 --size 512 --device gpu --per-image-csv bench_images.
 ## Run on an HPC cluster
 
 Submit the pipeline as a single-node Slurm job from the repository root. The
-header requests the GPU partition `dgx2` (a placeholder) and `--gres=gpu:1`, so
+header requests the GPU partition `gpu` (a placeholder) and `--gres=gpu:1`, so
 the GPU run just adds the `gpu` device argument:
 
 ```bash
 sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv gpu
 ```
 
-For the CPU run, override the GPU request on the command line with a CPU
-partition and `--gres=none`; the trailing `cpu` argument makes the job run the
-CLI with `--device cpu`. Pass the partition through a variable, because a
-literal `<cpu-partition>` on an `sbatch` command line would be parsed as shell
-input redirection:
+For a CPU run, override the partition and clear the GPU request on the command
+line (replace `cpu` in `PART=cpu` with your cluster's CPU partition):
 
 ```bash
 PART=cpu; sbatch --partition="$PART" --gres=none \
     hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv cpu
 ```
 
-Set `PART` and the header partition to your cluster's names.
+The trailing `cpu` argument runs the CLI with `--device cpu`.
 
 To scale, split the manifest into N shards and submit one array element per
 shard, so each element gets its own node or GPU. The template detects
@@ -221,18 +210,10 @@ scripts):
 sbatch --array=0-3 hpc/run_segmentation.slurm manifest.csv seg.csv gpu
 ```
 
-Size each element from the `images_per_s` that `bench_seg.py` measures on the
-target node: divide the shard size by that rate, then add a 25-30% startup and
-model-load margin as a rule of thumb to estimate per-shard wall time. These are
-starting points, not measured guarantees. The per-image timer wraps the whole
-inference call, so it covers JPEG/PNG decode, the `test_transform`
-preprocessing (tensor conversion, normalisation and device move, not resize),
-the forward pass, and the argmax plus copy of the label map to a NumPy array;
-it excludes process startup, model loading and CSV writing. The Slurm file is a
-sanitized template (partition, module and environment names are placeholders),
-and the input manifest must be readable from the compute node. See
-[docs/hpc.md](docs/hpc.md) for the full rationale, monitoring and output
-merging.
+`hpc/run_segmentation.slurm` is a sanitized template (partition, module and
+environment names are placeholders), and input paths must be reachable from
+compute nodes. See [docs/hpc.md](docs/hpc.md) for wall-time sizing from
+`bench_seg.py`, shard splitting/merging and job monitoring.
 
 ## Input CSV formats
 
@@ -280,7 +261,7 @@ and the Slurm job):
 
 This repository deliberately excludes all study data: no survey records, no
 location coordinates, no individual identifiers and no health variables. No
-web crawling or proxy tooling is included. No street-view imagery is
+image-collection or web-crawling tooling is included. No street-view imagery is
 redistributed; the example PNG files are synthetic and produced locally by
 `examples/make_synthetic.py`. Users are responsible for complying with the
 terms of service and licences of whatever imagery they score with these tools.

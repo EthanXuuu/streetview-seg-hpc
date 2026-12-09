@@ -7,12 +7,11 @@
 #
 # GPU job: the header below requests a GPU partition and one GPU.
 #   sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv gpu
-#   header: #SBATCH --partition=dgx2   plus   #SBATCH --gres=gpu:1
+#   header: #SBATCH --partition=gpu   plus   #SBATCH --gres=gpu:1
 #
-# CPU job: override the GPU request on the command line with a CPU partition and
-# --gres=none; the body then runs the CLI with --device cpu. Pass the partition
-# through a variable: a literal <cpu-partition> in a sbatch line would be parsed
-# as shell input redirection.
+# CPU job: override the partition and clear the GPU request on the command line
+# (set PART to your cluster's CPU partition); the body then runs the CLI with
+# --device cpu.
 #   PART=cpu; sbatch --partition="$PART" --gres=none \
 #       hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv cpu
 #   header: --partition is overridden and --gres is dropped; --cpus-per-task=4
@@ -27,7 +26,7 @@
 # docs/hpc.md).
 
 #SBATCH --job-name=seg
-#SBATCH --partition=dgx2
+#SBATCH --partition=gpu
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=4

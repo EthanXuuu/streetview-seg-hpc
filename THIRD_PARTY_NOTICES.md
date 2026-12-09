@@ -29,9 +29,3 @@ required at runtime or provided the foundation for the methods used here.
   `numpy<1.24`; the core install is unbounded.
 - **pandas** — BSD 3-Clause License.
 - **Pillow** — MIT-CMU License.
-
-## Not included
-
-The street-view image crawler, proxy pool and related network tooling that
-originally accompanied this method are **not** part of this repository, and no
-data collected with them is included either.
