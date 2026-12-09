@@ -1,13 +1,18 @@
 #!/bin/bash
 #
-# Batch segmentation on one GPU with Slurm.
+# Batch segmentation on one node with Slurm, on a GPU or CPU.
 #
 # Submit from the repository root:
-#   sbatch hpc/run_segmentation.slurm <input-csv> <output-csv>
+#   sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv gpu
+#   sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv cpu
+#
+# Array job over pre-split shards (see docs/hpc.md), one element per shard:
+#   sbatch --array=0-3 hpc/run_segmentation.slurm manifest.csv seg.csv gpu
 #
 # Partition, module and conda environment names are placeholders; adapt them to
-# your cluster. Resource sizes assume a benchmark measured with bench_seg.py
-# (see docs/hpc.md).
+# your cluster. Resource sizes are starting points, not measured values: run
+# bench_seg.py on the target node class before choosing --time and --mem (see
+# docs/hpc.md).
 
 #SBATCH --job-name=seg
 #SBATCH --partition=dgx2
@@ -22,8 +27,21 @@
 
 set -euo pipefail
 
-INPUT_CSV="${1:?usage: sbatch hpc/run_segmentation.slurm <input-csv> <output-csv>}"
-OUTPUT_CSV="${2:?usage: sbatch hpc/run_segmentation.slurm <input-csv> <output-csv>}"
+INPUT_CSV="${1:?usage: sbatch hpc/run_segmentation.slurm INPUT_CSV OUTPUT_CSV [cpu|gpu]}"
+OUTPUT_CSV="${2:?usage: sbatch hpc/run_segmentation.slurm INPUT_CSV OUTPUT_CSV [cpu|gpu]}"
+DEVICE="${3:-gpu}"
+
+# In an array job each element handles one pre-split shard. The shard suffix is
+# the zero-padded array task id and matches the names written by docs/hpc.md
+# (manifest.shard00.csv ... and seg.shard00.csv ...). Each shard carries an
+# _input_row column so the merged output can be re-sorted to the original order.
+id_args=()
+if [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
+    SHARD=$(printf "%02d" "${SLURM_ARRAY_TASK_ID}")
+    INPUT_CSV="${INPUT_CSV%.csv}.shard${SHARD}.csv"
+    OUTPUT_CSV="${OUTPUT_CSV%.csv}.shard${SHARD}.csv"
+    id_args+=(--id-column _input_row)
+fi
 
 # Adapt the module name if your cluster exposes conda under a different module.
 module load miniconda3
@@ -36,10 +54,11 @@ python -m src.segmentation.seg_index \
     --input-csv "$INPUT_CSV" \
     --path-column path \
     --output-csv "$OUTPUT_CSV" \
-    --device gpu
+    --device "$DEVICE" \
+    ${id_args[@]+"${id_args[@]}"}
 
-# CPU-only variant: submit with overrides instead of editing this file, e.g.
-#   sbatch --partition=cpu --gres=none hpc/run_segmentation.slurm in.csv out.csv
-# and run the CLI with --device cpu. The equivalent header would drop
-# `#SBATCH --gres=gpu:1`, request a CPU partition, and keep --cpus-per-task=4
-# or raise it to match the number of decode workers you want.
+# CPU-only run: pass cpu as the third argument and override the GPU request on
+# the command line, for example
+#   sbatch --partition=cpu --gres=none hpc/run_segmentation.slurm in.csv out.csv cpu
+# The equivalent header drops `#SBATCH --gres=gpu:1`, requests a CPU partition,
+# and keeps --cpus-per-task=4 or raises it to match the number of decode workers.

@@ -1,98 +1,126 @@
 # Running batch segmentation on Slurm
 
 This note explains how `hpc/run_segmentation.slurm` runs the 19-class
-segmentation CLI at scale, how the resource request was sized, and how to
-spread a large manifest over several GPU jobs.
+segmentation CLI at scale, how to size the resource request, and how to spread
+a large manifest over several jobs. Slurm is optional: the same CLI runs on one
+machine without a scheduler.
 
 ## What the job does
 
-The job loads the DeepLabV3+ model once, then walks the input CSV and writes
-one row of class fractions per image:
+The job loads the DeepLabV3 model once, then walks the input CSV and writes one
+row of class fractions per image:
 
 ```bash
 python -m src.segmentation.seg_index \
-    --input-csv "$INPUT_CSV" \
+    --input-csv manifest.csv \
     --path-column path \
-    --output-csv "$OUTPUT_CSV" \
+    --output-csv seg.csv \
     --device gpu
 ```
 
-`sbatch` takes two arguments, the input manifest and the output CSV. The
-model is loaded lazily, so a mistaken path or an empty manifest fails fast
-without touching the GPU.
+`sbatch` takes the input manifest, the output CSV and the device (`gpu` or
+`cpu`); see the header of `hpc/run_segmentation.slurm`. The model loads lazily
+on the first usable path, so a manifest whose rows are all missing or
+nonexistent never loads it: those rows become all-NA output rows with a warning
+on stderr, and a manifest with only a header writes a header-only CSV and exits
+0. A path that exists but cannot be decoded raises and aborts the job.
 
-## Why this shape of resource request
+## Sizing the resource request
 
-- **1 GPU.** The model is a ResNet-101 DeepLabV3+ network; one GPU is enough
-  to saturate it at a small batch size, and a second GPU would idle because the
-  job is launched as a single task. One GPU per job also keeps scheduling
-  granularity fine on shared partitions.
-- **4 CPUs.** The GPU is often waiting on image decode and the
-  `test_transform` resize/normalise step. Four cores keep that pipeline fed;
-  more helps only when reading very large JPEGs from slow storage.
-- **Memory and time.** Estimate the wall clock from a benchmark:
-  `wall_seconds ~ n_images * mean_seconds`, then add 25-30% for startup,
-  model loading and I/O jitter. `--mem=32G` covers the model plus a handful of
-  decoded images with headroom; lower it if your cluster charges by memory.
-  Re-run `bench_seg.py` on the target node class before choosing `--time`.
-
-Measure on the actual node type, for example:
+The header values are starting points to tune, not measured recommendations; no
+node-level benchmarks ship with this repository. Measure on the target node
+class before committing a large run:
 
 ```bash
 python bench_seg.py --n 100 --size 512 --device gpu --per-image-csv bench_nodes.csv
 ```
 
-Synthetic images under-report JPEG decode cost, so repeat with
-`--image-dir` pointing at a small sample of real frames from your own source
-when you need a realistic number.
+Synthetic images under-report JPEG decode cost, so repeat with `--image-dir`
+pointing at a sample of real frames from your own source for a realistic number.
+
+- **1 GPU per job.** The job runs as a single task, so it uses one GPU. Whether
+  that one GPU is already the bottleneck depends on the node; use the benchmark
+  to decide if more GPUs per node would help.
+- **4 CPUs per job.** Image decode and the `test_transform` resize/normalise
+  step run on the CPU. Four cores is a starting point; raise it if the benchmark
+  with real images shows the GPU starved on I/O.
+- **Memory and time.** Estimate wall time from the measured rate:
+  `wall_seconds ~ n_images * mean_seconds`, then add a 25-30% startup and
+  model-load margin as a rule of thumb. `bench_seg.py` times the forward pass
+  per image and excludes process startup and model loading, so the margin
+  covers those. `--mem=32G` is a starting value for the model plus a handful of
+  decoded images with headroom; lower it if your cluster charges by memory.
+  Re-run `bench_seg.py` on the target node class before choosing `--time`.
 
 ## Environment modes
 
-Two options are supported by the project's requirements files:
+Two options are supported by the project's requirements files. Both need a
+Python 3.8-3.10 interpreter, because MXNet 1.9.x publishes no wheels beyond
+3.10 and MXNet itself is archived and end-of-life.
 
 - **module + conda** as in the Slurm script: load a conda module
-  (`module load miniconda3` on many clusters) and activate an environment
-  created with `pip install -r requirements.txt -r requirements-seg.txt`.
+  (`module load miniconda3` on many clusters) and activate an environment.
 - **venv**: create a virtual environment on shared storage, activate it in the
   job script instead of the module lines, and keep it outside the repository.
 
-MXNet 1.9.x publishes wheels for Python 3.8-3.10 only, and MXNet is archived
-and end-of-life, so pin the environment to a supported interpreter. The test
-suite and the stub benchmark do not need MXNet and can run anywhere.
+Install the segmentation extra for the node's device:
+
+- **CPU nodes:** `pip install -r requirements.txt -r requirements-seg.txt`. This
+  installs `mxnet==1.9.1` and pins `numpy<1.24` because MXNet 1.9.1 uses
+  `np.bool`, which numpy 1.24 removed.
+- **GPU nodes:** install the MXNet wheel that matches the node's CUDA toolkit
+  instead of the CPU wheel, for example
+  `pip install mxnet-cu112==1.9.1 gluoncv==0.10.0 "numpy<1.24"` (swap `cu112`
+  for the `cu` build that matches your cluster).
+
+The test suite and the stub benchmark (`bench_seg.py --backend stub`) need none
+of this and run on any supported Python with the core stack.
 
 ## Scaling to many images or samples
 
-The CLI is a plain loop, so the simplest way to use a whole node allocation is
-to split the manifest into shards and run one job per shard.
-
-Pre-shard the input CSV (order-preserving round robin):
+The CLI is a plain loop, so split the manifest into shards and run one job per
+shard. Add an `_input_row` column before splitting so each row keeps its
+original position; the job copies it through and the merge restores the order.
 
 ```bash
 python - <<'PY'
 import pandas as pd
 
 frame = pd.read_csv("manifest.csv")
-shards = 10
+frame.insert(0, "_input_row", range(len(frame)))
+shards = 4
 for i in range(shards):
     frame.iloc[i::shards].to_csv(f"manifest.shard{i:02d}.csv", index=False)
 PY
 ```
 
-Add a Slurm array to a copy of the job script:
+The round robin (`iloc[i::shards]`) interleaves rows across the shards, so the
+shard files are not in manifest order; `_input_row` is what lets the merge put
+them back.
+
+Submit one array element per shard. The job script maps `SLURM_ARRAY_TASK_ID`
+to `manifest.shardNN.csv` and `seg.shardNN.csv`, and passes `--id-column
+_input_row` so the id survives into the output:
 
 ```bash
-#SBATCH --array=0-9
-SHARD=$(printf "%02d" "${SLURM_ARRAY_TASK_ID}")
-INPUT_CSV="manifest.shard${SHARD}.csv"
-OUTPUT_CSV="seg.shard${SHARD}.csv"
+sbatch --array=0-3 hpc/run_segmentation.slurm manifest.csv seg.csv gpu
 ```
 
-Each array element then requests its own GPU, so with ten elements you get ten
-concurrent single-GPU workers. An alternative for small jobs is a loop inside a
-single allocation, but that serialises the work and leaves the remaining GPUs
-idle.
+Each element requests its own GPU, so four elements run as four concurrent
+single-GPU workers. To run a shard by hand instead, add `--id-column
+_input_row`:
 
-Merge the shard outputs afterwards:
+```bash
+python -m src.segmentation.seg_index \
+    --input-csv manifest.shard00.csv \
+    --path-column path \
+    --id-column _input_row \
+    --output-csv seg.shard00.csv \
+    --device gpu
+```
+
+Merge the shard outputs, then sort by `_input_row` and check the row count and
+uniqueness:
 
 ```bash
 python - <<'PY'
@@ -100,7 +128,12 @@ import glob
 import pandas as pd
 
 frames = [pd.read_csv(path) for path in sorted(glob.glob("seg.shard*.csv"))]
-pd.concat(frames, ignore_index=True).to_csv("seg_merged.csv", index=False)
+merged = pd.concat(frames, ignore_index=True)
+merged = merged.sort_values("_input_row").reset_index(drop=True)
+expected = len(pd.read_csv("manifest.csv"))
+assert len(merged) == expected, (len(merged), expected)
+assert merged["_input_row"].is_unique, "duplicate _input_row values"
+merged.drop(columns="_input_row").to_csv("seg_merged.csv", index=False)
 PY
 ```
 
@@ -113,12 +146,14 @@ only the small result CSVs back to home when the array finishes.
 
 - `squeue -u "$USER"` for queue state, `sacct -j <jobid> --format=JobID,State,Elapsed,MaxRSS`
   for completed resources.
-- Compare the job's effective rate with `bench_seg.py`: total images divided by
-  elapsed time should be within roughly 20% of the benchmark rate. A large gap
-  usually means slow storage, too few CPUs, or a first-image model download on
-  a node without a warm cache.
+- Compare the job's effective rate with a `bench_seg.py` run on the same node
+  class: total images divided by elapsed wall time is the reference check. A
+  large gap usually means slow storage, too few CPUs, or a first-image model
+  download on a node without a warm cache. `bench_seg.py` excludes startup, so
+  subtract the startup and model-load margin before comparing.
 - For a subset run, `--per-image-csv` records one timing per image; a heavy
   tail points at a few oversized inputs or a cold storage tier.
-- Watch the job's stderr file (`seg-<jobid>.err`): missing or unreadable image
-  paths are reported there as warnings and produce all-NA output rows rather
-  than failing the job.
+- Watch the job's stderr file (`seg-<jobid>.err`): missing or nonexistent image
+  paths are reported there as warnings and produce all-NA output rows without
+  failing the job. An existing file that cannot be decoded aborts the job, so
+  its traceback appears there too.

@@ -2,7 +2,7 @@
 
 Two backends are available:
 
-* ``gluoncv`` loads the real DeepLabV3+ (ResNet-101, Cityscapes) model once
+* ``gluoncv`` loads the real DeepLabV3 (ResNet-101, Cityscapes) model once
   and times one forward pass per image. It needs the optional segmentation
   extra (MXNet + gluoncv).
 * ``stub`` replaces the model with a deterministic random label map. It needs

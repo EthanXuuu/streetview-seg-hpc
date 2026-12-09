@@ -1,2 +1,19 @@
+# Optional segmentation extra: MXNet + gluoncv for the real model.
+#
+# Python 3.8-3.10 only (the published MXNet wheels stop at 3.10).
+#
+# This file installs the CPU wheel (mxnet==1.9.1). On a CUDA cluster install the
+# GPU wheel that matches the node's CUDA toolkit instead, then install the rest
+# here without the CPU mxnet line, for example:
+#
+#   pip install mxnet-cu112==1.9.1 gluoncv==0.10.0 "numpy<1.24"
+#
+# (swap cu112 for cu110 or cu102 to match your cluster). The tests and the
+# stub benchmark (bench_seg.py --backend stub) need none of this.
 mxnet==1.9.1
 gluoncv==0.10.0
+
+# MXNet 1.9.1 uses np.bool, which numpy 1.24 removed; keep numpy below 1.24
+# whenever MXNet is installed. The core stack (requirements.txt) has no upper
+# bound and is fine on newer numpy for the tests.
+numpy<1.24

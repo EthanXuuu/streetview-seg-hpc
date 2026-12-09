@@ -43,8 +43,9 @@ FRACTION_COLUMNS = tuple("v" + name.replace(" ", "_") for name in CITYSCAPES_CLA
 def class_fractions(mask: Iterable) -> dict:
     """Return the pixel fraction of each of the 19 Cityscapes classes.
 
-    ``mask`` is an integer label map whose values are class ids 0..18; the
-    total area is ``mask.size``. No mxnet dependency is involved.
+    ``mask`` is an integer label map whose values are Cityscapes ``trainId``
+    values 0..18; the total area is ``mask.size``. No mxnet dependency is
+    involved.
     """
     mask = np.asarray(mask)
     total = mask.size
@@ -58,10 +59,12 @@ def class_fractions(mask: Iterable) -> dict:
 
 
 def load_model(device: str = "auto"):
-    """Load the pretrained DeepLabV3+ (ResNet-101, Cityscapes) model.
+    """Load the pretrained DeepLabV3 (ResNet-101, Cityscapes) model.
 
-    Returns ``(model, ctx)``. ``device`` is one of ``auto``, ``cpu`` or
-    ``gpu``; ``auto`` selects a GPU when one is visible to MXNet.
+    ``get_deeplab`` builds a DeepLabV3 network (not DeepLabV3+) and loads the
+    ``deeplab_resnet101_citys`` weights from the gluoncv model store. Returns
+    ``(model, ctx)``. ``device`` is one of ``auto``, ``cpu`` or ``gpu``;
+    ``auto`` selects a GPU when one is visible to MXNet.
     """
     import gluoncv
     import mxnet as mx
@@ -101,6 +104,14 @@ def _usable_path(value) -> bool:
     return bool(path) and os.path.isfile(path)
 
 
+def _output_columns(id_column=None) -> list:
+    columns = ["file"]
+    if id_column is not None:
+        columns.append(id_column)
+    columns.extend(FRACTION_COLUMNS)
+    return columns
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Compute 19-class Cityscapes pixel fractions for street-view images."
@@ -108,6 +119,12 @@ def main(argv=None) -> int:
     parser.add_argument("--input-csv", required=True, help="CSV with one image path per row")
     parser.add_argument("--path-column", default="path", help="column holding the image path")
     parser.add_argument("--output-csv", required=True, help="destination CSV")
+    parser.add_argument(
+        "--id-column",
+        default=None,
+        help="optional input column copied verbatim into the output (for example a "
+        "row id), so shard outputs can be re-sorted after merging",
+    )
     parser.add_argument(
         "--device",
         choices=("auto", "cpu", "gpu"),
@@ -119,12 +136,17 @@ def main(argv=None) -> int:
     data = pd.read_csv(args.input_csv)
     if args.path_column not in data.columns:
         parser.error(f"column {args.path_column!r} not found in {args.input_csv!r}")
+    if args.id_column is not None and args.id_column not in data.columns:
+        parser.error(f"column {args.id_column!r} not found in {args.input_csv!r}")
 
     model = ctx = None
     rows = []
     for i in range(len(data)):
-        value = data.iloc[i][args.path_column]
+        row = data.iloc[i]
+        value = row[args.path_column]
         record = {"file": value}
+        if args.id_column is not None:
+            record[args.id_column] = row[args.id_column]
         if not _usable_path(value):
             if pd.isna(value) or not str(value).strip():
                 print(f"warning: row {i} has no image path; writing NA", file=sys.stderr)
@@ -142,7 +164,7 @@ def main(argv=None) -> int:
             record.update(zip(FRACTION_COLUMNS, fractions.values()))
         rows.append(record)
 
-    frame = pd.DataFrame(rows, columns=["file", *FRACTION_COLUMNS])
+    frame = pd.DataFrame(rows, columns=_output_columns(args.id_column))
     out_dir = os.path.dirname(os.path.abspath(args.output_csv))
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)

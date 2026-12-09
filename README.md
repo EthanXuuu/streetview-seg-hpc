@@ -1,23 +1,23 @@
 # streetview-seg-hpc
 
-Batch street-view segmentation on a Slurm cluster, with GPU/CPU execution and
-throughput measurement so job time and shard counts can be estimated from
-benchmarks. The pipeline that runs on the cluster scores images against the 19
-Cityscapes classes with DeepLabV3+ (ResNet-101), then turns the label maps into
-per-view class fractions and derived indicators (the green view index is one of
-them). This repository contains **methods only**: no imagery, no sampled
-locations and no tabular survey data are included or redistributed. The CSV
-files under `examples/` are manifests that point at synthetic images generated
-locally at runtime.
+Street-view semantic segmentation with GPU/CPU execution and throughput
+measurement, so job time and shard counts can be estimated from benchmarks. The
+pipeline runs on a single machine and scales to a Slurm cluster through the
+included job template; it scores images against the 19 Cityscapes classes with
+DeepLabV3 (ResNet-101), then turns the label maps into per-view class fractions
+and derived indicators (the green view index is one of them). This repository
+contains **methods only**: no imagery, no sampled locations and no tabular
+survey data are included or redistributed. The CSV files under `examples/` are
+manifests that point at synthetic images generated locally at runtime.
 
 ## Method
 
-Images are segmented with DeepLabV3+ (ResNet-101 backbone) trained on
-Cityscapes and served through gluoncv and Apache MXNet. For each image the
-network predicts a label map with Cityscapes ids 0-18, and the per-view
+Images are segmented with DeepLabV3 (ResNet-101 backbone) trained on Cityscapes
+and served through gluoncv and Apache MXNet. For each image the network
+predicts a label map with Cityscapes `trainId` values 0-18, and the per-view
 indicator set is the fraction of pixels assigned to each class:
 
-| id | class | id | class | id | class |
+| trainId | class | trainId | class | trainId | class |
 |----|-------|----|-------|----|-------|
 | 0 | road | 7 | traffic sign | 14 | truck |
 | 1 | sidewalk | 8 | vegetation | 15 | bus |
@@ -31,16 +31,16 @@ The green view index is one such indicator: the vegetation share (class 8) of
 the label map. A location is typically observed from several headings (for
 example 0, 90, 180 and 270 degrees); the CLI scores each view column separately
 so downstream analysis can aggregate or model them as needed. For cluster runs,
-`hpc/run_segmentation.slurm` wraps the segmentation CLI in a single-GPU Slurm
-job and `bench_seg.py` reports throughput so job time and shard counts can be
-estimated from measurements.
+`hpc/run_segmentation.slurm` wraps the segmentation CLI in a single node Slurm
+job (GPU by default) and `bench_seg.py` reports throughput so job time and
+shard counts can be estimated from measurements.
 
 ## Repository layout
 
 ```
 LICENSE
 README.md
-hpc/run_segmentation.slurm      sanitized single-GPU Slurm job
+hpc/run_segmentation.slurm      sanitized Slurm job (GPU by default)
 bench_seg.py                    throughput measurement (gluoncv or stub backend)
 THIRD_PARTY_NOTICES.md
 requirements.txt            core stack (numpy, pandas, pillow)
@@ -61,16 +61,34 @@ tests/test_bench.py             stub-backend benchmark test, no model needed
 
 The core package targets Python 3.9 or newer. Segmentation additionally needs
 MXNet 1.9.x, whose published wheels support Python 3.8-3.10 only; MXNet is an
-archived, end-of-life project, so expect to run the segmentation commands in a
-Python 3.8-3.10 environment. The tests, the synthetic image generator and the
-stub benchmark do not need MXNet.
+archived, end-of-life project, so run the segmentation commands in a Python
+3.8-3.10 environment. The tests, the synthetic image generator and the stub
+benchmark do not need MXNet.
+
+Core stack and tests (no MXNet):
 
 ```bash
 python -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt          # numpy, pandas, pillow
-pip install -r requirements-seg.txt      # optional: mxnet==1.9.1, gluoncv==0.10.0
 pip install -r requirements-dev.txt      # pytest
+python -m pytest tests -q
+```
+
+Segmentation extra on CPU. `requirements-seg.txt` installs `mxnet==1.9.1` and
+pins `numpy<1.24`, because numpy 1.24 removed `np.bool`, which MXNet 1.9.1
+still uses:
+
+```bash
+pip install -r requirements.txt -r requirements-seg.txt
+```
+
+Segmentation extra on GPU. Install the MXNet wheel that matches the cluster's
+CUDA toolkit (instead of the CPU wheel), then gluoncv and the numpy pin:
+
+```bash
+pip install -r requirements.txt
+pip install mxnet-cu112==1.9.1 gluoncv==0.10.0 "numpy<1.24"   # cu112: match your CUDA
 ```
 
 ## Quick start
@@ -113,18 +131,30 @@ python bench_seg.py --n 20 --size 512 --device gpu --per-image-csv bench_images.
 
 ## Run on an HPC cluster
 
-Submit the pipeline as a single-GPU Slurm job from the repository root:
+Submit the pipeline as a single-node Slurm job from the repository root (the
+trailing argument selects `gpu` or `cpu`):
 
 ```bash
-sbatch hpc/run_segmentation.slurm <input.csv> <output.csv>
+sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv gpu
 ```
 
 To scale, split the manifest into N shards and submit one array element per
-shard, so each shard gets its own GPU. Size each element from the measured
-`images_per_s` in `bench_seg.py`: divide the shard size by that rate, then add
-the 25-30% startup and model-load margin to estimate per-shard wall time. The
-Slurm file is a sanitized template (partition, module and environment names are
-placeholders), and the input manifest must be readable from the compute node. See
+shard, so each element gets its own node or GPU. The template detects
+`SLURM_ARRAY_TASK_ID` and maps it to `manifest.shardNN.csv` and
+`seg.shardNN.csv` (see [docs/hpc.md](docs/hpc.md) for the split and merge
+scripts):
+
+```bash
+sbatch --array=0-3 hpc/run_segmentation.slurm manifest.csv seg.csv gpu
+```
+
+Size each element from the `images_per_s` that `bench_seg.py` measures on the
+target node: divide the shard size by that rate, then add a 25-30% startup and
+model-load margin as a rule of thumb to estimate per-shard wall time. These are
+starting points, not measured guarantees, and `bench_seg.py` times the forward
+pass per image without process startup or model loading. The Slurm file is a
+sanitized template (partition, module and environment names are placeholders),
+and the input manifest must be readable from the compute node. See
 [docs/hpc.md](docs/hpc.md) for the full rationale, monitoring and output
 merging.
 
@@ -135,12 +165,21 @@ and the Slurm job):
 
 - `--input-csv`: a CSV with one image path per row.
 - `--path-column` (default `path`): the column holding the image path.
-- Output: `file` plus the 19 indicator columns `vroad`, `vsidewalk`,
-  `vbuilding`, `vwall`, `vfence`, `vpole`, `vtraffic_light`,
-  `vtraffic_sign`, `vvegetation`, `vterrain`, `vsky`, `vperson`, `vrider`,
-  `vcar`, `vtruck`, `vbus`, `vtrain`, `vmotorcycle`, `vbicycle`. Rows with a
-  missing or nonexistent path get NA in every indicator column and a warning on
-  stderr, so one bad path does not abort a long job.
+- `--id-column` (optional): an input column copied verbatim into the output,
+  for example a row id carried through sharded runs so the merged output can be
+  re-sorted into the original order.
+- Output: `file` (plus the `--id-column` value when set) and the 19 indicator
+  columns `vroad`, `vsidewalk`, `vbuilding`, `vwall`, `vfence`, `vpole`,
+  `vtraffic_light`, `vtraffic_sign`, `vvegetation`, `vterrain`, `vsky`,
+  `vperson`, `vrider`, `vcar`, `vtruck`, `vbus`, `vtrain`, `vmotorcycle`,
+  `vbicycle`.
+- Failure behaviour: a row whose path is empty, NA or points at a nonexistent
+  file gets NA in every indicator column plus a warning on stderr, and does not
+  abort the run. The model loads lazily on the first usable path, so a manifest
+  whose rows are all missing never loads it. A manifest with only a header
+  writes a header-only output and exits 0. A path that exists but that MXNet
+  cannot decode raises and aborts the whole run with a traceback, so check image
+  formats before a long job.
 
 **Indicator CLI** (`src.streetview.indicators`):
 
@@ -151,6 +190,8 @@ and the Slurm job):
   `veg_<column>`, for example `veg_fn0`, holding the vegetation share of that
   view. Input columns, including any private fields, are never echoed into the
   output.
+- Failure behaviour: a missing, empty or nonexistent path yields NA for that
+  view; an existing file that MXNet cannot decode aborts the run.
 
 **Benchmark** (`bench_seg.py`):
 
@@ -171,7 +212,7 @@ terms of service and licences of whatever imagery they score with these tools.
 ## Third-party attribution
 
 No third-party source code is vendored; everything is installed through pip.
-DeepLabV3+, gluoncv, MXNet, Cityscapes and the core Python stack carry their own
+DeepLabV3, gluoncv, MXNet, Cityscapes and the core Python stack carry their own
 licences and attribution requirements. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
 
