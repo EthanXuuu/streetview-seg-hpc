@@ -41,16 +41,21 @@ pointing at a sample of real frames from your own source for a realistic number.
 - **1 GPU per job.** The job runs as a single task, so it uses one GPU. Whether
   that one GPU is already the bottleneck depends on the node; use the benchmark
   to decide if more GPUs per node would help.
-- **4 CPUs per job.** Image decode and the `test_transform` resize/normalise
-  step run on the CPU. Four cores is a starting point; raise it if the benchmark
-  with real images shows the GPU starved on I/O.
+- **4 CPUs per job.** Image decode and the `test_transform` preprocessing step
+  run on the CPU. At the pinned gluoncv 0.10.0, `test_transform` converts the
+  image to a tensor, normalises it and moves it to the device; it does not
+  resize. Four cores is a starting point; raise it if the benchmark with real
+  images shows the GPU starved on I/O.
 - **Memory and time.** Estimate wall time from the measured rate:
   `wall_seconds ~ n_images * mean_seconds`, then add a 25-30% startup and
-  model-load margin as a rule of thumb. `bench_seg.py` times the forward pass
-  per image and excludes process startup and model loading, so the margin
-  covers those. `--mem=32G` is a starting value for the model plus a handful of
-  decoded images with headroom; lower it if your cluster charges by memory.
-  Re-run `bench_seg.py` on the target node class before choosing `--time`.
+  model-load margin as a rule of thumb. `bench_seg.py` times the whole inference
+  call per image, so the measurement includes image decode, `test_transform`
+  preprocessing, the forward pass, and the argmax plus copy of the label map to
+  a NumPy array; it excludes process startup, model loading and CSV writing, so
+  the margin covers those. `--mem=32G` is a starting value for the model plus a
+  handful of decoded images with headroom; lower it if your cluster charges by
+  memory. Re-run `bench_seg.py` on the target node class before choosing
+  `--time`.
 
 ## Environment modes
 
@@ -149,8 +154,9 @@ only the small result CSVs back to home when the array finishes.
 - Compare the job's effective rate with a `bench_seg.py` run on the same node
   class: total images divided by elapsed wall time is the reference check. A
   large gap usually means slow storage, too few CPUs, or a first-image model
-  download on a node without a warm cache. `bench_seg.py` excludes startup, so
-  subtract the startup and model-load margin before comparing.
+  download on a node without a warm cache. `bench_seg.py` excludes process
+  startup and model loading (though it does include decode and preprocessing),
+  so subtract the startup and model-load margin before comparing.
 - For a subset run, `--per-image-csv` records one timing per image; a heavy
   tail points at a few oversized inputs or a cold storage tier.
 - Watch the job's stderr file (`seg-<jobid>.err`): missing or nonexistent image

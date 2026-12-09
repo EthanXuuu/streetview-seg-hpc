@@ -1,7 +1,8 @@
 # streetview-seg-hpc
 
 Street-view semantic segmentation with GPU/CPU execution and throughput
-measurement, so job time and shard counts can be estimated from benchmarks. The
+measurement that runs on a single machine by default, with optional Slurm
+support, so job time and shard counts can be estimated from benchmarks. The
 pipeline runs on a single machine and scales to a Slurm cluster through the
 included job template; it scores images against the 19 Cityscapes classes with
 DeepLabV3 (ResNet-101), then turns the label maps into per-view class fractions
@@ -75,6 +76,31 @@ pip install -r requirements-dev.txt      # pytest
 python -m pytest tests -q
 ```
 
+### Segmentation platforms
+
+MXNet 1.9.1 ships CPU wheels for Linux x86_64, Linux aarch64 and Intel macOS,
+and GPU wheels for Linux x86_64 only. Read from the PyPI wheel metadata:
+
+| OS / arch | CPU (`mxnet==1.9.1`) | GPU (`mxnet-cuXXX==1.9.1`) |
+|---|---|---|
+| Linux x86_64 | yes, `manylinux2014_x86_64` | yes, `manylinux2014_x86_64` |
+| Linux aarch64 | yes, `manylinux2014_aarch64` | no wheel |
+| macOS x86_64 | yes, `macosx_10_13_x86_64` | no wheel |
+| macOS arm64 | no native wheel | no wheel |
+| Windows | no wheel on PyPI | no wheel |
+
+There is no native Apple Silicon (arm64) wheel. On an M-series Mac, run the
+x86_64 wheel under Rosetta 2 (with an x86_64 Python) or use a Linux
+container/VM; the tests and the stub benchmark still run natively on macOS
+arm64 because they do not import MXNet.
+
+On Debian/Ubuntu the Linux wheel needs system libraries at import time: its
+`libmxnet.so` has DT_NEEDED entries for `libgfortran.so.3`, `libgomp.so.1` and
+`libopenblas.so.0`. Install `libgomp1` plus a libgfortran provider (which pulls
+`libquadmath0`). Current Ubuntu ships `libgfortran.so.5` (package
+`libgfortran5`) rather than `.so.3`, so the exact package that satisfies the
+soname is not verified here.
+
 Segmentation extra on CPU. `requirements-seg.txt` installs `mxnet==1.9.1` and
 pins `numpy<1.24`, because numpy 1.24 removed `np.bool`, which MXNet 1.9.1
 still uses:
@@ -90,6 +116,18 @@ CUDA toolkit (instead of the CPU wheel), then gluoncv and the numpy pin:
 pip install -r requirements.txt
 pip install mxnet-cu112==1.9.1 gluoncv==0.10.0 "numpy<1.24"   # cu112: match your CUDA
 ```
+
+Check that MXNet imports before committing to a long job:
+
+```bash
+python -c "import mxnet"
+```
+
+It prints nothing on success. `ModuleNotFoundError: No module named 'mxnet'`
+means the segmentation extra is not installed; `ImportError:
+libgfortran.so.3: cannot open shared object file` means the Linux system
+libraries above are missing; an `incompatible architecture (arm64)` error means
+a native arm64 Python on macOS without the x86_64 wheel.
 
 ## Quick start
 
@@ -131,12 +169,25 @@ python bench_seg.py --n 20 --size 512 --device gpu --per-image-csv bench_images.
 
 ## Run on an HPC cluster
 
-Submit the pipeline as a single-node Slurm job from the repository root (the
-trailing argument selects `gpu` or `cpu`):
+Submit the pipeline as a single-node Slurm job from the repository root. The
+header requests a GPU partition (`<gpu-partition>`) and `--gres=gpu:1`, so the
+GPU run just adds the `gpu` device argument:
 
 ```bash
 sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv gpu
 ```
+
+For the CPU run, override the GPU request on the command line with a CPU
+partition and `--gres=none`; the trailing `cpu` argument makes the job run the
+CLI with `--device cpu`:
+
+```bash
+sbatch --partition=<cpu-partition> --gres=none \
+    hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv cpu
+```
+
+Swap the partition placeholders for your cluster's names and adjust
+`--cpus-per-task` if you raise the decode worker count.
 
 To scale, split the manifest into N shards and submit one array element per
 shard, so each element gets its own node or GPU. The template detects
@@ -151,8 +202,11 @@ sbatch --array=0-3 hpc/run_segmentation.slurm manifest.csv seg.csv gpu
 Size each element from the `images_per_s` that `bench_seg.py` measures on the
 target node: divide the shard size by that rate, then add a 25-30% startup and
 model-load margin as a rule of thumb to estimate per-shard wall time. These are
-starting points, not measured guarantees, and `bench_seg.py` times the forward
-pass per image without process startup or model loading. The Slurm file is a
+starting points, not measured guarantees. The per-image timer wraps the whole
+inference call, so it covers JPEG/PNG decode, the `test_transform`
+preprocessing (tensor conversion, normalisation and device move, not resize),
+the forward pass, and the argmax plus copy of the label map to a NumPy array;
+it excludes process startup, model loading and CSV writing. The Slurm file is a
 sanitized template (partition, module and environment names are placeholders),
 and the input manifest must be readable from the compute node. See
 [docs/hpc.md](docs/hpc.md) for the full rationale, monitoring and output

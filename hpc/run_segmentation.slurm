@@ -2,9 +2,19 @@
 #
 # Batch segmentation on one node with Slurm, on a GPU or CPU.
 #
-# Submit from the repository root:
+# Submit from the repository root. The trailing argument selects the device
+# (gpu by default, or cpu).
+#
+# GPU job: the header below requests a GPU partition and one GPU.
 #   sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv gpu
-#   sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv cpu
+#   header: #SBATCH --partition=<gpu-partition>   plus   #SBATCH --gres=gpu:1
+#
+# CPU job: override the GPU request on the command line with a CPU partition and
+# --gres=none; the body then runs the CLI with --device cpu.
+#   sbatch --partition=<cpu-partition> --gres=none \
+#       hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv cpu
+#   header: #SBATCH --partition=<cpu-partition>   and no --gres line;
+#           keep --cpus-per-task=4, or raise it to match the decode workers.
 #
 # Array job over pre-split shards (see docs/hpc.md), one element per shard:
 #   sbatch --array=0-3 hpc/run_segmentation.slurm manifest.csv seg.csv gpu
@@ -56,9 +66,3 @@ python -m src.segmentation.seg_index \
     --output-csv "$OUTPUT_CSV" \
     --device "$DEVICE" \
     ${id_args[@]+"${id_args[@]}"}
-
-# CPU-only run: pass cpu as the third argument and override the GPU request on
-# the command line, for example
-#   sbatch --partition=cpu --gres=none hpc/run_segmentation.slurm in.csv out.csv cpu
-# The equivalent header drops `#SBATCH --gres=gpu:1`, requests a CPU partition,
-# and keeps --cpus-per-task=4 or raises it to match the number of decode workers.

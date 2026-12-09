@@ -2,8 +2,12 @@
 
 Two backends are available:
 
-* ``gluoncv`` loads the real DeepLabV3 (ResNet-101, Cityscapes) model once
-  and times one forward pass per image. It needs the optional segmentation
+* ``gluoncv`` loads the real DeepLabV3 (ResNet-101, Cityscapes) model once,
+  then times one inference call per image. The timed block wraps the whole
+  call: image decode, ``test_transform`` preprocessing (tensor conversion,
+  normalisation and device move, not resize), the forward pass, and the argmax
+  plus copy of the label map to a NumPy array. Process startup, model loading
+  and CSV writing are outside the timer. It needs the optional segmentation
   extra (MXNet + gluoncv).
 * ``stub`` replaces the model with a deterministic random label map. It needs
   no deep-learning stack and exercises the same timing and CSV pipeline, so it
