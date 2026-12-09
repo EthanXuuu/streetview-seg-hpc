@@ -1,14 +1,14 @@
-# streetview-gvi
+# streetview-seg-hpc
 
-Batch semantic segmentation at scale, Slurm-based GPU/CPU execution and
-throughput measurement for street-view built-environment indicators. The
-library scores street-view images against the 19 Cityscapes classes, turns the
-label maps into per-view indicators (class fractions and the green view index),
-and provides a benchmark plus a Slurm job template for running the same
-pipeline over large image sets on a cluster. This repository contains
-**methods only**: no imagery, no sampled locations and no tabular survey data
-are included or redistributed. The CSV files under `examples/` are manifests
-that point at synthetic images generated locally at runtime.
+Batch street-view segmentation on a Slurm cluster, with GPU/CPU execution and
+throughput measurement so job time and shard counts can be estimated from
+benchmarks. The pipeline that runs on the cluster scores images against the 19
+Cityscapes classes with DeepLabV3+ (ResNet-101), then turns the label maps into
+per-view built-environment indicators (class fractions and the green view
+index). This repository contains **methods only**: no imagery, no sampled
+locations and no tabular survey data are included or redistributed. The CSV
+files under `examples/` are manifests that point at synthetic images generated
+locally at runtime.
 
 ## Method
 
@@ -39,18 +39,18 @@ throughput so job time and shard counts can be estimated from measurements.
 ```
 LICENSE
 README.md
+hpc/run_segmentation.slurm      sanitized single-GPU Slurm job
+bench_seg.py                    throughput measurement (gluoncv or stub backend)
 THIRD_PARTY_NOTICES.md
 requirements.txt            core stack (numpy, pandas, pillow)
 requirements-seg.txt        optional segmentation extra (MXNet, gluoncv)
 requirements-dev.txt        test dependencies
 conftest.py                 puts the repository root on sys.path for tests
-bench_seg.py                throughput measurement (gluoncv or stub backend)
 src/segmentation/seg_index.py   19-class fractions, model loading, inference CLI
 src/streetview/gvi_calc.py      green view index, multi-view CLI
 examples/make_synthetic.py      synthetic image and mask generator
 examples/sample_gvi.csv         manifest for the multi-view CLI
 examples/sample_seg.csv         manifest for the segmentation CLI
-hpc/run_segmentation.slurm      sanitized single-GPU Slurm job
 docs/hpc.md                     HPC rationale, sharding and monitoring guide
 tests/test_gvi.py               indicator unit tests, no model needed
 tests/test_bench.py             stub-backend benchmark test, no model needed
@@ -110,16 +110,22 @@ python bench_seg.py --backend stub --n 5 --size 128
 python bench_seg.py --n 20 --size 512 --device gpu --per-image-csv bench_images.csv
 ```
 
-Submit the same pipeline as a Slurm job from the repository root:
+## Run on an HPC cluster
+
+Submit the pipeline as a single-GPU Slurm job from the repository root:
 
 ```bash
-sbatch hpc/run_segmentation.slurm examples/sample_seg.csv out/seg.csv
+sbatch hpc/run_segmentation.slurm <input.csv> <output.csv>
 ```
 
-The Slurm file is a sanitized template: partition, module and environment
-names are placeholders, and the job assumes `input-csv` paths are readable from
-the compute node. See [docs/hpc.md](docs/hpc.md) for sizing evidence from
-`bench_seg.py`, CPU-only execution, sharded array jobs and output merging.
+To scale, split the manifest into N shards and submit one array element per
+shard, so each shard gets its own GPU. Size each element from the measured
+`images_per_s` in `bench_seg.py`: divide the shard size by that rate, then add
+the 25-30% startup and model-load margin to estimate per-shard wall time. The
+Slurm file is a sanitized template (partition, module and environment names are
+placeholders), and the input manifest must be readable from the compute node. See
+[docs/hpc.md](docs/hpc.md) for the full rationale, monitoring and output
+merging.
 
 ## Input CSV formats
 
