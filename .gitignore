@@ -7,3 +7,9 @@ venv/
 .DS_Store
 examples/generated/
 out/
+bench_results.csv
+bench_images.csv
+seg-*.out
+seg-*.err
+seg.shard*.csv
+seg_merged.csv

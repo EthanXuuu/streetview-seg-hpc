@@ -21,12 +21,10 @@ required at runtime or provided the foundation for the methods used here.
   <https://www.cityscapes-dataset.com/>
   The dataset is not redistributed here. Any use must follow its licence terms.
 
-## Scientific Python stack
+## Core Python stack
 
-- **scikit-learn** — BSD 3-Clause License.
 - **numpy** — BSD 3-Clause License.
 - **pandas** — BSD 3-Clause License.
-- **matplotlib** — PSF-based licence (Matplotlib licence).
 - **Pillow** — HPND licence.
 
 ## Not included
