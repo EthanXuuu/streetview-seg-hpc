@@ -4,8 +4,8 @@ Batch street-view segmentation on a Slurm cluster, with GPU/CPU execution and
 throughput measurement so job time and shard counts can be estimated from
 benchmarks. The pipeline that runs on the cluster scores images against the 19
 Cityscapes classes with DeepLabV3+ (ResNet-101), then turns the label maps into
-per-view built-environment indicators (class fractions and the green view
-index). This repository contains **methods only**: no imagery, no sampled
+per-view class fractions and derived indicators (the green view index is one of
+them). This repository contains **methods only**: no imagery, no sampled
 locations and no tabular survey data are included or redistributed. The CSV
 files under `examples/` are manifests that point at synthetic images generated
 locally at runtime.
@@ -27,12 +27,13 @@ indicator set is the fraction of pixels assigned to each class:
 | 5 | pole | 12 | rider | | |
 | 6 | traffic light | 13 | car | | |
 
-GVI for a view is the vegetation share (class 8) of the label map. A location
-is typically observed from several headings (for example 0, 90, 180 and 270
-degrees); the CLI scores each view column separately so downstream analysis can
-aggregate or model them as needed. For cluster runs, `hpc/run_segmentation.slurm`
-wraps the segmentation CLI in a single-GPU Slurm job and `bench_seg.py` reports
-throughput so job time and shard counts can be estimated from measurements.
+The green view index is one such indicator: the vegetation share (class 8) of
+the label map. A location is typically observed from several headings (for
+example 0, 90, 180 and 270 degrees); the CLI scores each view column separately
+so downstream analysis can aggregate or model them as needed. For cluster runs,
+`hpc/run_segmentation.slurm` wraps the segmentation CLI in a single-GPU Slurm
+job and `bench_seg.py` reports throughput so job time and shard counts can be
+estimated from measurements.
 
 ## Repository layout
 
@@ -47,12 +48,12 @@ requirements-seg.txt        optional segmentation extra (MXNet, gluoncv)
 requirements-dev.txt        test dependencies
 conftest.py                 puts the repository root on sys.path for tests
 src/segmentation/seg_index.py   19-class fractions, model loading, inference CLI
-src/streetview/gvi_calc.py      green view index, multi-view CLI
+src/streetview/indicators.py    per-view indicators, multi-view CLI
 examples/make_synthetic.py      synthetic image and mask generator
-examples/sample_gvi.csv         manifest for the multi-view CLI
+examples/sample_views.csv       manifest for the multi-view CLI
 examples/sample_seg.csv         manifest for the segmentation CLI
 docs/hpc.md                     HPC rationale, sharding and monitoring guide
-tests/test_gvi.py               indicator unit tests, no model needed
+tests/test_indicators.py        indicator unit tests, no model needed
 tests/test_bench.py             stub-backend benchmark test, no model needed
 ```
 
@@ -95,10 +96,10 @@ python -m src.segmentation.seg_index \
     --output-csv out/seg.csv \
     --device cpu
 
-python -m src.streetview.gvi_calc \
-    --input-csv examples/sample_gvi.csv \
+python -m src.streetview.indicators \
+    --input-csv examples/sample_views.csv \
     --path-columns fn0,fn90,fn180,fn270 \
-    --output-csv out/gvi.csv \
+    --output-csv out/indicators.csv \
     --device cpu
 ```
 
@@ -141,14 +142,15 @@ and the Slurm job):
   missing or nonexistent path get NA in every indicator column and a warning on
   stderr, so one bad path does not abort a long job.
 
-**GVI CLI** (`src.streetview.gvi_calc`):
+**Indicator CLI** (`src.streetview.indicators`):
 
 - `--input-csv`: a CSV with one image path per view column.
 - `--path-columns` (default `fn0,fn90,fn180,fn270`): comma-separated path
   columns, in the order the views were captured.
 - Output: `row` (0-based input row) plus one column per view named
-  `gvi_<column>`, for example `gvi_fn0`. Input columns, including any private
-  fields, are never echoed into the output.
+  `veg_<column>`, for example `veg_fn0`, holding the vegetation share of that
+  view. Input columns, including any private fields, are never echoed into the
+  output.
 
 **Benchmark** (`bench_seg.py`):
 

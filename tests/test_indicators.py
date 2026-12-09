@@ -3,7 +3,7 @@ import pandas as pd
 
 from src.segmentation.seg_index import CITYSCAPES_CLASSES, FRACTION_COLUMNS, class_fractions
 from src.segmentation.seg_index import main as seg_main
-from src.streetview.gvi_calc import green_fraction, view_gvi
+from src.streetview.indicators import green_fraction, view_gvi
 
 
 def test_green_fraction_hand_built_mask():

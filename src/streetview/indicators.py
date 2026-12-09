@@ -1,7 +1,8 @@
-"""Green view index (GVI) from Cityscapes-style vegetation masks.
+"""Per-view indicators derived from Cityscapes-style label maps.
 
-GVI is the share of vegetation pixels (Cityscapes class 8) in a street-view
-image. Requires the optional segmentation extra when real images are scored.
+The vegetation share (Cityscapes class 8), also called the green view index,
+is one indicator among the per-view class fractions. Requires the optional
+segmentation extra when real images are scored.
 """
 
 from __future__ import annotations
@@ -53,7 +54,10 @@ def _parse_columns(spec: str) -> list:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Compute per-view green view index (GVI) for street-view images."
+        description=(
+            "Compute per-view class fractions and derived indicators "
+            "(including the green view index) for street-view images."
+        )
     )
     parser.add_argument("--input-csv", required=True, help="CSV with one image path per column")
     parser.add_argument(
@@ -91,10 +95,10 @@ def main(argv=None) -> int:
         values = view_gvi([data.iloc[i][column] for column in columns], _predict)
         record = {"row": i}
         for column, value in zip(columns, values):
-            record[f"gvi_{column}"] = value
+            record[f"veg_{column}"] = value
         rows.append(record)
 
-    frame = pd.DataFrame(rows, columns=["row", *[f"gvi_{c}" for c in columns]])
+    frame = pd.DataFrame(rows, columns=["row", *[f"veg_{c}" for c in columns]])
     out_dir = os.path.dirname(os.path.abspath(args.output_csv))
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
